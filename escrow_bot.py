@@ -47,6 +47,7 @@ TRONGRID_API_KEY = os.getenv("TRONGRID_API_KEY", "")
 
 # Logs channel ID (where group creation logs will be sent)
 LOGS_CHANNEL_ID = os.getenv("LOGS_CHANNEL_ID", "")
+PW_P2P_GROUP_ID = int(os.getenv("PW_P2P_GROUP_ID", "-1004475724022"))
 
 # USDT contract addresses
 BSC_USDT_CONTRACT = "0x55d398326f99059fF775485246999027B3197955"
@@ -166,6 +167,7 @@ SAVED_ADDRESSES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 USER_STATS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "user_deal_stats.json")
 USER_STATS_FULL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "user_stats.json")
 ESCROW_ADDRESSES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "escrow_addresses.json")
+PW_GROUP_JOINS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pw_group_joins.json")
 
 def load_escrow_addresses():
     """Load configurable escrow addresses from file on startup."""
@@ -6384,6 +6386,86 @@ async def delete_service_messages(update: Update, context: ContextTypes.DEFAULT_
         print(f"Could not delete service message in chat {update.effective_chat.id}: {e}")
 
 
+def _member_tag(user):
+    """@username (or name mention if no username) followed by the monospace user id."""
+    if user.username:
+        name = f"@{html.escape(user.username)}"
+    else:
+        name = f'<a href="tg://user?id={user.id}">{html.escape(user.full_name or str(user.id))}</a>'
+    return f"{name} (<code>{user.id}</code>)"
+
+
+def load_pw_group_joins():
+    """Join log messages for current PW P2P Group members: {user_id: {"message_id", "text"}}."""
+    try:
+        if os.path.exists(PW_GROUP_JOINS_FILE):
+            with open(PW_GROUP_JOINS_FILE, 'r') as f:
+                return {int(k): v for k, v in json.load(f).items()}
+    except (json.JSONDecodeError, IOError, ValueError) as e:
+        print(f"⚠️ Failed to load PW group joins file: {e}")
+    return {}
+
+
+def save_pw_group_joins():
+    try:
+        temp_file = PW_GROUP_JOINS_FILE + ".tmp"
+        with open(temp_file, 'w') as f:
+            json.dump({str(k): v for k, v in pw_group_joins.items()}, f)
+        os.replace(temp_file, PW_GROUP_JOINS_FILE)
+    except IOError as e:
+        print(f"⚠️ Failed to save PW group joins file: {e}")
+
+
+pw_group_joins = load_pw_group_joins()
+
+
+async def log_pw_group_members(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Log joins to the logs channel; strike the join log through when that member leaves/is removed."""
+    result = update.chat_member
+    if not result or result.chat.id != PW_P2P_GROUP_ID or not LOGS_CHANNEL_ID:
+        return
+
+    old, new = result.old_chat_member, result.new_chat_member
+    was_member = old.status in ("member", "administrator", "creator") or (old.status == "restricted" and old.is_member)
+    is_member = new.status in ("member", "administrator", "creator") or (new.status == "restricted" and new.is_member)
+    if was_member == is_member:
+        return
+
+    member = new.user
+    actor = result.from_user
+    by_self = actor is None or actor.id == member.id
+
+    try:
+        if is_member:
+            if by_self:
+                text = f"~ {_member_tag(member)} has joined the PW P2P Group ‼️"
+            else:
+                text = f"~ {_member_tag(member)} has been added by {_member_tag(actor)} in the PW P2P Group ‼️"
+            sent = await context.bot.send_message(chat_id=LOGS_CHANNEL_ID, text=text, parse_mode='HTML')
+            pw_group_joins[member.id] = {"message_id": sent.message_id, "text": text}
+            save_pw_group_joins()
+            return
+
+        entry = pw_group_joins.pop(member.id, None)
+        if entry:
+            save_pw_group_joins()
+            await context.bot.edit_message_text(
+                chat_id=LOGS_CHANNEL_ID,
+                message_id=entry["message_id"],
+                text=f"<s>{entry['text']}</s>",
+                parse_mode='HTML'
+            )
+        else:
+            # Joined before tracking started, so there is no join log to strike through
+            if by_self:
+                text = f"~ {_member_tag(member)} has left the PW P2P Group ‼️"
+            else:
+                text = f"~ {_member_tag(member)} has been removed by {_member_tag(actor)} from the PW P2P Group ‼️"
+            await context.bot.send_message(chat_id=LOGS_CHANNEL_ID, text=text, parse_mode='HTML')
+    except Exception as e:
+        print(f"Failed to log PW P2P Group member update: {e}")
+
+
 async def handle_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handle join requests for direct escrow groups - only approve initiator and counterparty"""
     join_request = update.chat_join_request
@@ -6886,6 +6968,8 @@ def main():
     app.add_handler(CommandHandler("clonestats", clonestats_command))
     app.add_handler(CallbackQueryHandler(button_callback))
     app.add_handler(ChatMemberHandler(track_chat_members, ChatMemberHandler.CHAT_MEMBER))
+    # Separate group so it runs alongside track_chat_members
+    app.add_handler(ChatMemberHandler(log_pw_group_members, ChatMemberHandler.CHAT_MEMBER), group=1)
     app.add_handler(ChatJoinRequestHandler(handle_join_request))
     # Auto-delete "X added Y" / join / leave service messages in escrow groups
     app.add_handler(MessageHandler(
