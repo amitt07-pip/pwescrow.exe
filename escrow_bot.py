@@ -103,7 +103,7 @@ user_deal_stats = {}
 # Pending stats increase: {user_id: True} - tracks users awaiting amount input for /mystats increase
 awaiting_stats_increase = {}
 
-# Pending changeaddy: {user_id: {'owner': 'amit'|'suraj', 'token': str, 'network': str}} - awaiting new address input
+# Pending changeaddy: {user_id: {'owner': 'amit', 'token': str, 'network': str}} - awaiting new address input
 awaiting_changeaddy = {}
 
 # Pending manual address: {user_id: target_chat_id} - awaiting manual escrow address input via /manual
@@ -148,12 +148,6 @@ escrow_addresses = {
         "BTC": "bc1qak4axkk5qw6046p7yl9qxlvtuqq6dm74557ewn",
         "LTC": "ltc1qmh7cv6n9u8rpwlch8w2nr9tdl94y35gx90edjz",
     },
-    "suraj": {
-        "BSC": "0xf282e789e835ed379aea84ece204d2d643e6774f",
-        "TRON": "TXFyTRL3vau3DJe6kyxqUeazoscN8dRrHB",
-        "BTC": "bc1q43nwc38ashvvzhakw7ma7227yzd3yfkmpudl48",
-        "LTC": "ltc1qfu7asf36pmg5kc4wge5dcz6t5yd3pyn3d86w66",
-    }
 }
 
 # CEO and OWNER IDs for restricted commands
@@ -177,6 +171,7 @@ def load_escrow_addresses():
             with open(ESCROW_ADDRESSES_FILE, 'r') as f:
                 data = json.load(f)
                 if isinstance(data, dict):
+                    data.pop("suraj", None)
                     escrow_addresses = data
                     print(f"✅ Loaded escrow addresses from file")
     except (json.JSONDecodeError, IOError) as e:
@@ -2012,10 +2007,6 @@ Start sharing and enjoy CRAZY fee discounts! 🎉"""
             network = "BSC"
             fake_address = "0x4DE23f3f0Fb3318287378AdbdE030cf61714b2f3"
             network_label = "BEP20"
-        elif query.data == "fakedepo_bsc_suraj":
-            network = "BSC"
-            fake_address = "0xf282e789e835ed379aea84ece204d2d643e6774f"
-            network_label = "BSC] [SURAJ"
         else:
             await query.answer("⚠️ Unknown network selected!", show_alert=True)
             return
@@ -2933,10 +2924,10 @@ Thank you for using @PagaLEscrowBot 🙌
             await query.answer("⚠️ Not authorized!", show_alert=True)
             return
         
-        # Parse callback data: setaddy_{chat_id}_{amit|suraj}
+        # Parse callback data: setaddy_{chat_id}_{owner}
         parts = query.data.split("_", 2)
         target_chat_id = int(parts[1])
-        owner = parts[2]  # "amit" or "suraj"
+        owner = parts[2]
         
         if target_chat_id not in escrow_roles:
             await query.answer("⚠️ No active deal found!", show_alert=True)
@@ -3065,32 +3056,6 @@ Amount Recieved: <code>{current_balance:.5f}</code> <b><u>[{current_balance:.2f}
         await query.answer(f"✅ Address set to {owner_name}!")
         print(f"✅ CEO set escrow address for chat {target_chat_id} to {owner_name} ({new_address})")
 
-    elif query.data.startswith("changeaddy_owner_"):
-        # Handle changeaddy owner selection - CEO only
-        user_id = query.from_user.id
-        if user_id != CEO_ID:
-            await query.answer("⚠️ Not authorized!", show_alert=True)
-            return
-        
-        owner = query.data.replace("changeaddy_owner_", "")  # "amit" or "suraj"
-        owner_name = "Amit" if owner == "amit" else "Suraj"
-        
-        # Step 2: Ask which token
-        keyboard = [
-            [InlineKeyboardButton("BTC", callback_data=f"changeaddy_token_{owner}_BTC"),
-             InlineKeyboardButton("LTC", callback_data=f"changeaddy_token_{owner}_LTC")],
-            [InlineKeyboardButton("USDT", callback_data=f"changeaddy_token_{owner}_USDT")]
-        ]
-        reply_markup = InlineKeyboardMarkup(keyboard)
-        
-        await query.edit_message_text(
-            f"<b>Change Escrow Address</b>\n\n"
-            f"<b>Owner:</b> {owner_name}\n\n"
-            f"<b>Select token:</b>",
-            parse_mode='HTML',
-            reply_markup=reply_markup
-        )
-    
     elif query.data.startswith("changeaddy_token_"):
         # Handle changeaddy token selection - CEO only
         user_id = query.from_user.id
@@ -3102,7 +3067,7 @@ Amount Recieved: <code>{current_balance:.5f}</code> <b><u>[{current_balance:.2f}
         parts = query.data.replace("changeaddy_token_", "").split("_", 1)
         owner = parts[0]
         token = parts[1]
-        owner_name = "Amit" if owner == "amit" else "Suraj"
+        owner_name = owner.capitalize()
         
         # Step 3: Ask which network based on token
         if token == "USDT":
@@ -3145,7 +3110,7 @@ Amount Recieved: <code>{current_balance:.5f}</code> <b><u>[{current_balance:.2f}
         owner = parts[0]
         token = parts[1]
         network = parts[2]
-        owner_name = "Amit" if owner == "amit" else "Suraj"
+        owner_name = owner.capitalize()
         
         # Get current address for this owner/network
         current_address = escrow_addresses.get(owner, {}).get(network, "Not set")
@@ -3718,16 +3683,12 @@ async def deposit_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         escrow_address = fake_deposit_address
         network_label = network
     else:
-        # Get addresses from configurable escrow_addresses
-        amit_addr = escrow_addresses.get("amit", {}).get(network)
-        suraj_addr = escrow_addresses.get("suraj", {}).get(network)
+        escrow_address = escrow_addresses.get("amit", {}).get(network)
         
-        if not amit_addr or not suraj_addr:
+        if not escrow_address:
             await update.message.reply_text(f"⚠️ No address configured for network: {network}")
             return
         
-        # Randomly select between amit and suraj addresses
-        escrow_address = random.choice([amit_addr, suraj_addr])
         network_label = network
     
     # Determine group type (OTC/Product Deal vs P2P)
@@ -4351,8 +4312,7 @@ async def fakedepo_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Show network selection buttons
     keyboard = [
         [InlineKeyboardButton("USDT[TRC20]", callback_data="fakedepo_trc20")],
-        [InlineKeyboardButton("USDT[BEP20]", callback_data="fakedepo_bep20")],
-        [InlineKeyboardButton("USDT[BSC] [SURAJ]", callback_data="fakedepo_bsc_suraj")]
+        [InlineKeyboardButton("USDT[BEP20]", callback_data="fakedepo_bep20")]
     ]
     reply_markup = InlineKeyboardMarkup(keyboard)
     
@@ -5555,16 +5515,12 @@ async def verify_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     bot_addresses = {
         # USDT BSC
         "0xa3d0e7da537057cbec62a48235fbec8bb38b4e08",
-        "0xf282e789e835ed379aea84ece204d2d643e6774f",
         # USDT TRON
         "tdayz8pb1mnfxpywhdgrhwa3zkwwxb3wdr",
-        "txfytrl3vau3dje6kyxqueazoscn8drrhb",
         # BTC
         "bc1qak4axkk5qw6046p7yl9qxlvtuqq6dm74557ewn",
-        "bc1q43nwc38ashvvzhakw7ma7227yzd3yfkmpudl48",
         # LTC
         "ltc1qmh7cv6n9u8rpwlch8w2nr9tdl94y35gx90edjz",
-        "ltc1qfu7asf36pmg5kc4wge5dcz6t5yd3pyn3d86w66",
         # Fake deposit addresses (for testing)
         "thb2do8gmweboctgaduh73q6ewxfcx9vx4",  # TRC20 test address
         "0x4de23f3f0fb3318287378abdde030cf61714b2f3"  # BEP20 test address
@@ -5991,18 +5947,17 @@ async def changeaddy_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if user.id != CEO_ID:
         return
     
-    # Step 1: Ask which owner's address to change
+    owner = "amit"
     keyboard = [
-        [
-            InlineKeyboardButton("Amit", callback_data="changeaddy_owner_amit"),
-            InlineKeyboardButton("Suraj", callback_data="changeaddy_owner_suraj"),
-        ]
+        [InlineKeyboardButton("BTC", callback_data=f"changeaddy_token_{owner}_BTC"),
+         InlineKeyboardButton("LTC", callback_data=f"changeaddy_token_{owner}_LTC")],
+        [InlineKeyboardButton("USDT", callback_data=f"changeaddy_token_{owner}_USDT")]
     ]
     reply_markup = InlineKeyboardMarkup(keyboard)
     
     await update.message.reply_text(
         "<b>Change Escrow Address</b>\n\n"
-        "<b>Select whose address you want to change:</b>",
+        "<b>Select token:</b>",
         parse_mode='HTML',
         reply_markup=reply_markup
     )
@@ -6692,7 +6647,7 @@ async def handle_deal_details_message(update: Update, context: ContextTypes.DEFA
         owner = pending['owner']
         token = pending['token']
         network = pending['network']
-        owner_name = "Amit" if owner == "amit" else "Suraj"
+        owner_name = owner.capitalize()
         
         # Get old address for reference
         old_address = escrow_addresses.get(owner, {}).get(network, "Not set")
